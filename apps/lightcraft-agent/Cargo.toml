@@ -1,0 +1,20 @@
+[package]
+name = "lightcraft-agent"
+description = "The agent's command line for the LightCraft window that the Clatch launcher runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "lightcraft-agent"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The connection file the window publishes, and the signed-in client for its control channel.
+craft-control = { workspace = true }
+craft-automation = { workspace = true }
+serde_json = { workspace = true }

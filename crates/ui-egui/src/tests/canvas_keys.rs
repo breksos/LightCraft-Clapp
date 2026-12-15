@@ -1,0 +1,352 @@
+//! The canvas tools by keyboard: crop handles, spot removals, gradient handles and mask pins are
+//! reached with Tab or focus, moved with the arrow keys (Shift: further), one undo step a press.
+
+use std::time::Duration;
+
+use lightcraft_develop::MaskShape;
+use serde_json::json;
+
+use crate::headless::Headless;
+use crate::{LightcraftApp, Services, canvas_keys};
+
+const T: Duration = Duration::from_secs(20);
+
+fn detail(panel: &str) -> Headless {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+    // pins on whatever the pointer does: these tests move handles with the keyboard, and a headless
+    // pointer is never over the photo, where the Tool Overlay's default Auto shows them
+    h.app.ui.tool_overlay = crate::state::ToolOverlay::Always;
+    let r = h.request("ui.set", json!({"view": "detail"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    let r = h.request("engine.execute", json!({"command": panel}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    h.step();
+    h
+}
+
+fn exec(h: &mut Headless, command: &str, params: serde_json::Value) -> serde_json::Value {
+    let r = h.request("engine.execute", json!({"command": command, "params": params}), T);
+    assert_eq!(r["ok"], true, "{command}: {r}");
+    r["result"].clone()
+}
+
+fn develop(h: &Headless) -> lightcraft_develop::DevelopSettings {
+    let id = h.app.session.active().expect("active photo");
+    (*h.app.session.develop_of(id).unwrap_or_default()).clone()
+}
+
+fn focus(h: &mut Headless, key: &str) {
+    h.step();
+    h.view.ctx.memory_mut(|m| m.request_focus(canvas_keys::id(key)));
+    h.step();
+    h.step();
+    assert_eq!(h.view.ctx.memory(|m| m.focused()), Some(canvas_keys::id(key)), "{key} takes the focus");
+}
+
+fn key(h: &mut Headless, name: &str, shift: bool) {
+    let r = h.request("ui.key", json!({"key": name, "shift": shift}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+}
+
+#[test]
+fn crop_corner_moves_with_the_arrows_and_shift_moves_further() {
+    let mut h = detail("panel.crop");
+    let photo = h.app.session.active();
+    let r0 = develop(&h).crop.geometry.rect;
+    focus(&mut h, "crop:2");
+    key(&mut h, "left", false);
+    let r1 = develop(&h).crop.geometry.rect;
+    assert!(r1.x1 < r0.x1 - 0.001 && (r1.x0 - r0.x0).abs() < 1e-9, "{r0:?} -> {r1:?}");
+    // crop:2 is the bottom-right corner: the plain press and Shift+Up act on the same handle
+    assert_eq!(h.view.ctx.memory(|m| m.focused()), Some(canvas_keys::id("crop:2")), "the corner keeps the focus");
+    key(&mut h, "up", true);
+    let r2 = develop(&h).crop.geometry.rect;
+    // (the default crop keeps its aspect ratio, so the corner moves the right edge along with the bottom one)
+    assert!(r1.y1 - r2.y1 > 5.0 * (r0.y1 - r1.y1), "Shift moves further than a plain press: {r0:?} -> {r1:?} -> {r2:?}");
+    assert!((r2.x0 - r1.x0).abs() < 1e-9 && (r2.y0 - r1.y0).abs() < 1e-9, "the opposite corner stays: {r1:?} -> {r2:?}");
+    assert_eq!(h.view.ctx.memory(|m| m.focused()), Some(canvas_keys::id("crop:2")), "the corner keeps the focus");
+    // the arrows moved the handle, not to another photo
+    assert_eq!(h.app.session.active(), photo);
+    // one undo step a press
+    exec(&mut h, "edit.undo", json!({}));
+    assert!((develop(&h).crop.geometry.rect.y1 - r1.y1).abs() < 1e-9);
+    // the whole box moves with the box's handle
+    focus(&mut h, "crop:8");
+    let before = develop(&h).crop.geometry.rect;
+    key(&mut h, "right", false);
+    let after = develop(&h).crop.geometry.rect;
+    assert!((after.x1 - after.x0 - (before.x1 - before.x0)).abs() < 1e-6, "{before:?} -> {after:?}");
+}
+
+/// #5693: a plain arrow moves the handle and leaves the focus on it, press after press (egui otherwise
+/// takes an unshifted arrow as a move to the nearest widget), and never changes the photo.
+#[test]
+fn plain_arrows_keep_the_focus_on_every_kind_of_handle() {
+    let mut h = detail("panel.crop");
+    let photo = h.app.session.active();
+    let snapshot = |h: &Headless| format!("{:?}", develop(h));
+    // a crop corner, then (with room to move) the box
+    focus(&mut h, "crop:0");
+    key(&mut h, "right", true);
+    key(&mut h, "down", true);
+    let mut cases: Vec<(String, &str)> = vec![("crop:2".into(), "left"), ("crop:8".into(), "left"), ("crop:8".into(), "down")];
+    let run = |h: &mut Headless, stand_in: &str, k: &str| {
+        focus(h, stand_in);
+        for n in 1..=2 {
+            let before = snapshot(h);
+            key(h, k, false);
+            assert_ne!(snapshot(h), before, "{stand_in} {k} press {n} moves it");
+            assert_eq!(h.view.ctx.memory(|m| m.focused()), Some(canvas_keys::id(stand_in)), "{stand_in} keeps the focus after {k} press {n}");
+            assert_eq!(h.app.session.active(), photo, "{k} stays on the photo");
+        }
+    };
+    for (s, k) in cases.drain(..) {
+        run(&mut h, &s, k);
+    }
+    // a spot's target
+    exec(&mut h, "panel.remove", json!({}));
+    h.step();
+    focus(&mut h, "spot:new");
+    key(&mut h, "enter", false);
+    for k in ["left", "right", "up", "down"] {
+        run(&mut h, "spot:0:target", k);
+    }
+    // a gradient's end and a mask pin
+    exec(&mut h, "panel.masking", json!({}));
+    exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
+    h.step();
+    let mid = h.app.session.active_mask.expect("a selected mask");
+    let r = h.request("ui.set", json!({"maskPins": true}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    for k in ["left", "right", "up", "down"] {
+        run(&mut h, &format!("mask:{mid}:0:2"), k);
+        run(&mut h, &format!("mask:{mid}:0:0"), k);
+    }
+}
+
+#[test]
+fn tab_reaches_the_crop_handles() {
+    let mut h = detail("panel.crop");
+    let handles: Vec<egui::Id> = (0..9).map(|i| canvas_keys::id(&format!("crop:{i}"))).collect();
+    let mut reached = false;
+    for _ in 0..200 {
+        key(&mut h, "tab", false);
+        if h.view.ctx.memory(|m| m.focused()).is_some_and(|f| handles.contains(&f)) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches a crop handle");
+}
+
+#[test]
+fn spots_are_added_and_moved_by_keyboard() {
+    let mut h = detail("panel.remove");
+    assert!(develop(&h).spots.is_empty());
+    focus(&mut h, "spot:new");
+    key(&mut h, "right", true);
+    key(&mut h, "enter", false);
+    let spots = develop(&h).spots;
+    assert_eq!(spots.len(), 1, "Return adds a spot");
+    let p = spots[0].points[0];
+    assert!((p.x - 0.55).abs() < 1e-6 && (p.y - 0.5).abs() < 1e-6, "{p:?}");
+    focus(&mut h, "spot:0:target");
+    key(&mut h, "down", false);
+    let q = develop(&h).spots[0].points[0];
+    assert!((q.y - p.y - canvas_keys::STEP).abs() < 1e-6, "{p:?} -> {q:?}");
+    if develop(&h).spots[0].source_offset.is_some() {
+        let o = develop(&h).spots[0].source_offset;
+        focus(&mut h, "spot:0:source");
+        key(&mut h, "left", false);
+        assert_ne!(develop(&h).spots[0].source_offset, o, "the source moves");
+    }
+}
+
+/// With no brush chosen (Remove ▸ Mode ▸ None) the keyboard placement point for a new spot is
+/// not offered, and Return adds no spot, as a click on the photo adds none.
+#[test]
+fn return_adds_no_spot_without_a_brush() {
+    let mut h = detail("panel.remove");
+    h.app.ui.tool.clear();
+    h.step();
+    assert!(!h.app.widgets.iter().any(|(id, _)| id == "canvasHandle:spot:new"), "no New spot stop to announce");
+    h.view.ctx.memory_mut(|m| m.request_focus(canvas_keys::id("spot:new")));
+    h.step();
+    key(&mut h, "enter", false);
+    assert!(develop(&h).spots.is_empty(), "None paints nothing");
+}
+
+#[test]
+fn gradient_handles_and_pins_move_by_keyboard() {
+    let mut h = detail("panel.masking");
+    exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
+    h.step();
+    let mid = h.app.session.active_mask.expect("a selected mask");
+    focus(&mut h, &format!("mask:{mid}:0:2"));
+    key(&mut h, "down", false);
+    let MaskShape::Linear { start, end } = develop(&h).masks[0].components[0].shape.clone() else { panic!("linear") };
+    assert!((end.y - 0.7 - canvas_keys::STEP).abs() < 1e-3 && (start.y - 0.2).abs() < 1e-6, "{start:?} {end:?}");
+    // the pin moves the whole gradient
+    let r = h.request("ui.set", json!({"maskPins": true}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    focus(&mut h, &format!("mask:{mid}:0:0"));
+    key(&mut h, "right", true);
+    let MaskShape::Linear { start: s2, end: e2 } = develop(&h).masks[0].components[0].shape.clone() else { panic!("linear") };
+    assert!((s2.x - start.x - canvas_keys::BIG_STEP).abs() < 1e-3 && (e2.x - end.x - canvas_keys::BIG_STEP).abs() < 1e-3);
+    // a radial gradient: its right edge widens it
+    exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.5, 0.5], "rx": 0.2, "ry": 0.1}));
+    h.step();
+    let rid = h.app.session.active_mask.expect("the radial mask");
+    let rx = |h: &Headless| match develop(h).masks.iter().find(|m| m.id == rid).map(|m| m.components[0].shape.clone()) {
+        Some(MaskShape::Radial { rx, .. }) => rx,
+        other => panic!("{other:?}"),
+    };
+    let rx0 = rx(&h);
+    focus(&mut h, &format!("mask:{rid}:0:1"));
+    key(&mut h, "right", true);
+    assert!(rx(&h) > rx0, "{rx0} -> {}", rx(&h));
+}
+
+/// The shape `mask.add` gives a new `kind` mask on a fresh photo.
+fn placed_by_mask_add(kind: &str) -> MaskShape {
+    let mut h = detail("panel.masking");
+    exec(&mut h, "mask.add", json!({"kind": kind}));
+    develop(&h).masks[0].components[0].shape.clone()
+}
+
+/// #2311: a pointer draws a picked gradient by dragging, but by keyboard it is placed at once where `mask.add` puts
+/// one: Space on the Create New Mask tile, or Return on the canvas stand-in once L / R picked the tool.
+#[test]
+fn gradients_are_placed_by_keyboard() {
+    let mut h = detail("panel.masking");
+    // (the tile is a framework control: the framework's focus stop says where the keyboard is)
+    let tile = egui::Id::unique("maskNew:linear");
+    let on_tile = |h: &Headless| craft::ui::runtime::focus::focused_rec(&h.view.ctx).is_some_and(|rec| rec.stop.id == tile);
+    for _ in 0..300 {
+        if on_tile(&h) {
+            break;
+        }
+        key(&mut h, "tab", false);
+    }
+    assert!(on_tile(&h), "Tab reaches the Linear tile");
+    key(&mut h, "space", false);
+    let d = develop(&h);
+    assert_eq!(d.masks.len(), 1, "Space on the tile places the gradient");
+    assert_eq!(d.masks[0].components[0].shape, placed_by_mask_add("linear"), "where mask.add puts it");
+    assert!(h.app.ui.tool.is_empty(), "no tool left waiting for a drag");
+    // Radial Gradient armed for drawing (`draw`, as a pointer pick in the panel does) places nothing; Return on its
+    // stand-in places the ellipse
+    exec(&mut h, "tool.radial", json!({"draw": true}));
+    h.step();
+    assert_eq!((h.app.ui.tool.as_str(), develop(&h).masks.len()), ("draw:radial", 1));
+    focus(&mut h, "mask:new");
+    key(&mut h, "enter", false);
+    let d = develop(&h);
+    assert_eq!(d.masks.len(), 2, "Return places it");
+    assert_eq!(d.masks[1].components[0].shape, placed_by_mask_add("radial"), "where mask.add puts it");
+    assert!(h.app.ui.tool.is_empty());
+    // Return on the + menu's Linear Gradient row places a component at once, and puts down a gradient picked before
+    exec(&mut h, "tool.linear", json!({"draw": true}));
+    h.step();
+    let mid = h.app.session.active_mask.expect("a selected mask");
+    let r = h.request("ui.clickWidget", json!({"id": format!("button:maskPlus:{mid}")}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    h.step();
+    let row = crate::control::widget_hit(&h.app, "maskComp:add:linear").expect("the menu's Linear Gradient row").id;
+    assert!(craft::ui::runtime::focus::request(&h.view.ctx, craft::ui::runtime::focus::FocusTarget::Id(row)), "the row is a focus stop");
+    h.step();
+    let before = develop(&h).masks[1].components.len();
+    key(&mut h, "enter", false);
+    h.step();
+    assert!(develop(&h).masks[1].components.len() > before, "Return on the row places a component");
+    assert!(h.app.ui.tool.is_empty(), "no gradient left waiting for a drag: {}", h.app.ui.tool);
+}
+
+/// While a gradient is picked for drawing, the arrows don't move a handle of the selected mask that had the focus:
+/// the drawn gradient, not the old one, is what the next input makes. The handle keeps the focus meanwhile, so the
+/// arrows don't go on to the app's shortcuts either (to another photo, with the gradient still picked).
+#[test]
+fn a_picked_gradient_keeps_the_arrows_off_other_handles() {
+    let mut h = detail("panel.masking");
+    exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
+    h.step();
+    let mid = h.app.session.active_mask.expect("a selected mask");
+    let stand_in = format!("mask:{mid}:0:2");
+    focus(&mut h, &stand_in);
+    let photo = h.app.session.active().expect("active photo");
+    let shape = |h: &Headless| h.app.session.develop_of(photo).map(|d| d.masks[0].components[0].shape.clone());
+    let focused = |h: &Headless| h.view.ctx.memory(|m| m.focused()) == Some(canvas_keys::id(&stand_in));
+    let before = shape(&h);
+    exec(&mut h, "tool.radial", json!({"draw": true}));
+    h.step();
+    // (⇧: egui's own focus moves leave a shifted arrow alone, so the focus stays where the handle keeps it)
+    for k in ["down", "right"] {
+        key(&mut h, k, true);
+        assert!(focused(&h), "the handle keeps the focus after ⇧{k}");
+        assert_eq!(h.app.session.active(), Some(photo), "⇧{k} stays on the photo");
+    }
+    for k in ["down", "right"] {
+        key(&mut h, k, false);
+        assert_eq!(h.app.session.active(), Some(photo), "{k} stays on the photo");
+    }
+    assert_eq!(shape(&h), before, "the handle stayed");
+    assert_eq!(h.app.ui.tool, "draw:radial", "the gradient is still picked");
+    key(&mut h, "esc", false);
+    assert!(h.app.ui.tool.is_empty(), "Esc puts it down: {}", h.app.ui.tool);
+}
+
+/// Arrow presses that move a gradient's end off the pane keep it the focused control: it is no
+/// longer drawn or grabbable there, but its stand-in stays, under the same name, kept on the pane,
+/// and the arrows bring it back.
+#[test]
+fn a_mask_handle_moved_off_the_pane_keeps_the_focus() {
+    let mut h = detail("panel.masking");
+    exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.8]}));
+    h.step();
+    let mid = h.app.session.active_mask.expect("a selected mask");
+    let stand_in = format!("mask:{mid}:0:2");
+    // (the end's pointer grip, registered while it is drawn on the pane)
+    let grip = format!("maskHandle:{mid}:0:1");
+    let has = |h: &Headless, id: &str| h.app.widgets.iter().any(|(w, _)| w == id);
+    let end_y = |h: &Headless| match develop(h).masks[0].components[0].shape.clone() {
+        MaskShape::Linear { end, .. } => end.y,
+        other => panic!("{other:?}"),
+    };
+    let focused = |h: &Headless| h.view.ctx.memory(|m| m.focused()) == Some(canvas_keys::id(&stand_in));
+    focus(&mut h, &stand_in);
+    assert!(has(&h, &grip), "the end starts on the pane");
+    let mut presses = 0;
+    while has(&h, &grip) {
+        key(&mut h, "down", true);
+        presses += 1;
+        assert!(presses < 60, "the end leaves the pane: y {}", end_y(&h));
+        assert!(focused(&h), "the end keeps the focus at y {}", end_y(&h));
+    }
+    // a little further, then frames without a key
+    key(&mut h, "down", true);
+    h.step();
+    h.step();
+    assert!(focused(&h), "off the pane, the end keeps the focus");
+    assert!(!has(&h, &grip), "off the pane, the end is not grabbable");
+    let canvas = h.app.canvas_rect.expect("the canvas");
+    let rect = h.app.widgets.iter().find(|(w, _)| w == &format!("canvasHandle:{stand_in}")).map(|(_, r)| *r).expect("the end's stand-in stays");
+    assert!(canvas.expand(1.0).contains(rect.center()), "kept on the pane: {rect:?} in {canvas:?}");
+    let off = end_y(&h);
+    // the arrows still move it, and bring it back onto the pane, still focused
+    key(&mut h, "up", true);
+    assert!(end_y(&h) < off, "{off} -> {}", end_y(&h));
+    assert!(focused(&h), "the end keeps the focus at y {}", end_y(&h));
+    let mut presses = 0;
+    while !has(&h, &grip) {
+        key(&mut h, "up", true);
+        presses += 1;
+        assert!(presses < 60, "the end comes back: y {}", end_y(&h));
+        assert!(focused(&h), "the end keeps the focus at y {}", end_y(&h));
+    }
+}
