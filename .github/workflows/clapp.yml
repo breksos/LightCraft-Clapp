@@ -1,0 +1,92 @@
+name: Clapp
+
+# Tests the Clatch code, builds LightCraft as a Clatch app (clapp/pack.ps1) for Windows x64,
+# smoke-tests the packaged agent CLI and uploads the .clapp. Unsigned.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clapp-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CRAFT_FONTS_REF: b076417b5880bd4154bd22f00695b1d28c6bea83
+
+jobs:
+  build:
+    name: windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+      CRAFT_FONTS_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check out craft-fonts
+        uses: actions/checkout@v5
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ env.CRAFT_FONTS_REF }}
+          path: craft-fonts
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clapp-windows-x64
+          cache-on-failure: true
+
+      - name: Test the Clatch code
+        shell: pwsh
+        run: |
+          cargo test --locked -p lightcraft-agent
+          if ($LASTEXITCODE -ne 0) { throw 'lightcraft-agent tests failed' }
+          cargo test --locked -p lightcraft
+          if ($LASTEXITCODE -ne 0) { throw 'lightcraft tests failed' }
+
+      - name: Build and pack the .clapp
+        id: pack
+        shell: pwsh
+        run: |
+          ./clapp/pack.ps1
+          $f = Get-ChildItem clapp/out -Filter *.clapp | Select-Object -First 1
+          if (-not $f) { throw 'no .clapp was produced' }
+          "name=$($f.Name)" >> $env:GITHUB_OUTPUT
+          "path=$($f.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Smoke-test the packaged CLI
+        shell: pwsh
+        run: |
+          $m = Get-Content clapp/pkg/clatch.json -Raw | ConvertFrom-Json
+          $bin = "clapp/pkg/$($m.connector.cliBin).exe"
+          if (-not (Test-Path $bin)) { throw "cliBin missing: $bin" }
+          if (-not (Test-Path "clapp/pkg/$($m.launch.windows)")) { throw 'launch binary missing' }
+          $help = (& $bin help | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'help failed' }
+          # The help must list exactly the verbs the manifest declares.
+          foreach ($c in $m.connector.commands) {
+            if ($help -notmatch "(?m)^\s+$([regex]::Escape($c.name))\b") { throw "help does not list $($c.name)" }
+          }
+          # With no window running the CLI must fail with its own message, not crash.
+          $out = (& $bin status 2>&1 | Out-String)
+          if ($LASTEXITCODE -eq 0) { throw 'status succeeded with no window open' }
+          Write-Host $out
+          Get-ChildItem clapp/pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($PWD.Path.Length) }
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: ${{ steps.pack.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0

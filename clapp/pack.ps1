@@ -31,11 +31,24 @@ Copy-Item (Join-Path $root 'assets\ATTRIBUTION.md') (Join-Path $pkg 'licenses')
 
 $clatch = Get-Command clatch -ErrorAction SilentlyContinue
 $clatch = if ($clatch) { $clatch.Source } else { Join-Path $env:LOCALAPPDATA 'Clatch\bin\clatch.exe' }
-& $clatch validate $pkg
-if ($LASTEXITCODE -ne 0) { throw 'the package does not meet the contract' }
 $out = Join-Path $PSScriptRoot 'out'
 [void](New-Item -ItemType Directory -Force $out)
-Push-Location $out
-try { & $clatch pack $pkg } finally { Pop-Location }
-if ($LASTEXITCODE -ne 0) { throw 'packing failed' }
+if (Test-Path $clatch) {
+    & $clatch validate $pkg
+    if ($LASTEXITCODE -ne 0) { throw 'the package does not meet the contract' }
+    Push-Location $out
+    try { & $clatch pack $pkg } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw 'packing failed' }
+} else {
+    # No Clatch on this machine (a CI runner): check the files the manifest names, then zip the package, which is all a .clapp is.
+    Write-Warning 'clatch not found: checked the manifest files only and zipped the package'
+    $m = Get-Content (Join-Path $pkg 'clatch.json') -Raw | ConvertFrom-Json
+    foreach ($rel in @($m.launch.windows, ($m.connector.cliBin + '.exe'), $m.icon, $m.banner)) {
+        if (-not (Test-Path (Join-Path $pkg $rel))) { throw "the manifest names $rel, which the package does not have" }
+    }
+    $zip = Join-Path $out "$($m.id)-windows-x64.zip"
+    Remove-Item $zip -ErrorAction SilentlyContinue
+    Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath $zip
+    Move-Item $zip ($zip -replace '\.zip$', '.clapp') -Force
+}
 Get-ChildItem $out -File | Select-Object Name, Length
