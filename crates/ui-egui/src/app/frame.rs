@@ -81,10 +81,8 @@ impl LightcraftApp {
         if ctx.input(|i| i.viewport().close_requested()) && !panels::notices::may_close(self) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        // asked to end by the host: the close goes the same way as the person's, prompts and all
-        if self.quit_asked.as_ref().is_some_and(|asked| asked.swap(false, std::sync::atomic::Ordering::Relaxed)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+        // asked to end by the launcher: save and exit, with no question to answer
+        crate::launcher_exit::tick(self, ctx);
         let now = self.tick_now();
         self.drain_control(ctx);
         self.tell_person(ctx);

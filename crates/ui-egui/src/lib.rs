@@ -33,6 +33,7 @@ mod frame_rate;
 pub mod headless;
 pub mod i18n;
 pub mod icons;
+mod launcher_exit;
 pub mod lens_db;
 pub mod lightroom_import;
 pub mod links;
@@ -191,8 +192,11 @@ pub struct LightcraftApp {
     control_rx: Option<Receiver<ControlRequest>>,
     /// What the person does, told to an agent host ([`person`]).
     pub(crate) person: person::Watch,
-    /// Set by a host that was asked to end the app (an agent host): the window then closes as the person would close it.
-    pub quit_asked: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Set when the launcher asks the app to end, or is gone: the app then saves and exits without questions
+    /// (`launcher_exit`). The person closing the window is asked as before.
+    pub launcher_exit: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// When that request was first seen, while the app wraps up.
+    pub(crate) launcher_exit_since: Option<web_time::Instant>,
     /// Agents in the open window through the ArtCraft Launcher's switch ([`agents`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub agents: agents::Agents,

@@ -212,3 +212,41 @@ fn quitting_waits_for_what_the_log_thread_has_not_written_yet() {
     assert!(!closes || saved == Some(lightcraft_catalog::Flag::Reject), "closed with the flag in no file: {saved:?}");
     assert!(closes, "the closing snapshot saved it, so the window may close: {:?} {saved:?}", prompt);
 }
+
+/// The launcher's request to end the app (`launcher_exit`) stops running tasks, saves and exits without a question; when the
+/// library can't be saved it stays open and says so.
+#[test]
+fn the_launchers_request_to_end_saves_and_exits_without_a_question_or_keeps_the_app_when_saving_fails() {
+    use lightcraft_engine::activity::Cancel;
+
+    let store = Unplugged::default();
+    let mut s = lightcraft_engine::Session::new();
+    let stores = LibraryStores { dir: "unplugged".into(), catalog: Box::new(store.clone()), files: Box::new(MemStore::new()), on_disk: false };
+    s.open_library_in(stores, false).unwrap();
+    let app = LightcraftApp::new(s, Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+    h.step();
+    let asked = Arc::new(AtomicBool::new(false));
+    h.app.launcher_exit = Some(asked.clone());
+
+    // a running export is told to stop, and the app waits for it, not asking whether to
+    let flag = Arc::new(AtomicBool::new(false));
+    let task = h.app.session.activity.start("export", "Exporting", Cancel::Flag(flag.clone()));
+    asked.store(true, Ordering::SeqCst);
+    h.step();
+    assert!(flag.load(Ordering::SeqCst), "the export was told to stop");
+    assert!(!h.app.quit_confirmed && h.app.quit_prompt.is_none(), "it still has a moment to stop");
+    drop(task);
+    h.step();
+    assert!(h.app.quit_confirmed && h.app.quit_prompt.is_none(), "saved, and no question");
+
+    // the drive is gone: the changes can't be kept, so the app stays and shows the notice
+    h.app.quit_confirmed = false;
+    store.fail.store(true, Ordering::SeqCst);
+    let r = h.request("engine.execute", json!({"command": "album.create", "params": {"name": "Kept"}}), T);
+    assert_eq!(r["ok"], false, "{r}");
+    asked.store(true, Ordering::SeqCst);
+    h.step();
+    assert!(!h.app.quit_confirmed, "it must not exit with the changes unwritten");
+    assert!(matches!(h.app.quit_prompt, Some(crate::QuitPrompt::Unsaved(_))));
+}

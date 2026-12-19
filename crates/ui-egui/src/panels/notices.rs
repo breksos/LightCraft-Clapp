@@ -141,6 +141,12 @@ pub fn may_close(app: &mut LightcraftApp) -> bool {
         app.quit_prompt = Some(QuitPrompt::Tasks(tasks_message(names.len(), &names.join(", "))));
         return false;
     }
+    save_before_close(app)
+}
+
+/// The saving half of [`may_close`], without the question about running tasks: `true` once everything is on disk,
+/// else the quit prompt about the changes that couldn't be written is shown. The launcher's exit uses it on its own.
+pub(crate) fn save_before_close(app: &mut LightcraftApp) -> bool {
     // what the catalog log's thread was handed is written first, and what it holds read now: a
     // change it accepted but hasn't written yet must not pass for saved (review of #3557)
     let flushed = app.session.flush_log();

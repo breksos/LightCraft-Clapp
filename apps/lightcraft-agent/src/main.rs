@@ -626,3 +626,48 @@ mod tests {
         assert!(command_params(&["nonsense".into()]).is_err());
     }
 }
+
+#[cfg(test)]
+mod manifest {
+    use std::collections::BTreeSet;
+
+    use super::HELP;
+
+    /// The verbs `clatch.json` lets a person grant: each is its own permission.
+    fn declared() -> BTreeSet<String> {
+        let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../clapp/clatch.json")).expect("clatch.json parses");
+        manifest["connector"]["commands"]
+            .as_array()
+            .expect("connector.commands")
+            .iter()
+            .map(|command| command["name"].as_str().expect("a command name").to_owned())
+            .collect()
+    }
+
+    /// `help` is the agent's only manual: it must describe every declared verb and no other.
+    #[test]
+    fn help_lists_exactly_the_declared_verbs() {
+        // A verb starts its line, two spaces in; further indentation continues the line above.
+        let listed: BTreeSet<String> = HELP
+            .lines()
+            .filter(|line| line.starts_with("  ") && line[2..].starts_with(|c: char| c.is_ascii_lowercase()))
+            .filter_map(|line| line.split_whitespace().next())
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(listed, declared());
+    }
+
+    /// Every declared verb has a branch in the command runner, so a granted verb is never "unknown command". (Running the
+    /// verbs would act on any LightCraft window open on the machine, so the test reads the dispatch instead.)
+    #[test]
+    fn every_declared_verb_is_dispatched() {
+        let source = include_str!("main.rs");
+        let dispatch = &source[source.find("fn run(").expect("the command runner")..];
+        for verb in declared() {
+            assert!(
+                dispatch.contains(&format!("\"{verb}\" =>")) || dispatch.contains(&format!("command == \"{verb}\"")),
+                "`{verb}` is declared in clatch.json but not dispatched"
+            );
+        }
+    }
+}

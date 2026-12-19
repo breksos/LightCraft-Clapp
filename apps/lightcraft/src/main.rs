@@ -511,16 +511,13 @@ fn app_command(args: &[String], nightly: bool) -> Result<AppCommand, String> {
 fn main() -> eframe::Result {
     let started_at = std::time::Instant::now();
     let mut argv: Vec<_> = std::env::args_os().skip(1).collect();
-    // Before any other thread runs (`clatch::connect`).
-    let clatch = clatch::connect(&argv).unwrap_or_else(|error| {
+    let launched = clatch::connect(&mut argv).unwrap_or_else(|error| {
         report_launch_profile_error(&error);
         std::process::exit(1)
     });
-    if clatch.is_some() {
-        argv.remove(0);
-    }
+    let clatch::Launched { link: clatch, standalone, data_dir: clatch_dir } = launched;
     let under_clatch = clatch.is_some();
-    let Some(args) = prepare_launch(argv, clatch.as_ref().map(clatch::Link::data_dir)) else { return Ok(()) };
+    let Some(args) = prepare_launch(argv, clatch_dir.as_deref()) else { return Ok(()) };
     // Windows: the update helper is a copy of this program started with `--finish-update`.
     #[cfg(windows)]
     if !launch_profile::current().is_nightly()
@@ -717,7 +714,9 @@ fn main() -> eframe::Result {
                 }
                 // Nightly uses the Launcher for updates. On Stable the flag overrides the loaded preference for this run.
                 // Clatch updates what it installed.
-                app.set_startup_update_check(!nightly && !under_clatch && !skip_update_check && app.ui.settings.check_for_updates_at_start);
+                app.set_startup_update_check(
+                    !nightly && !under_clatch && !standalone && !skip_update_check && app.ui.settings.check_for_updates_at_start,
+                );
                 // the recent libraries to choose from (issue #1290), checked on a worker once shown
                 if launch == Launch::Ask {
                     problem = Some(LibraryProblem::choose_later(&app.ui.settings));
