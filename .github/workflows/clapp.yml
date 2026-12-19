@@ -83,6 +83,8 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw 'status succeeded with no window open' }
           Write-Host $out
           Get-ChildItem clapp/pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($PWD.Path.Length) }
+          # pwsh would otherwise end the step with the exit code of `status`, which fails on purpose.
+          exit 0
 
       - uses: actions/upload-artifact@v5
         with:
