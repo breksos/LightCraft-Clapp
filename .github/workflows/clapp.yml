@@ -23,7 +23,7 @@ jobs:
   build:
     name: windows-x64
     runs-on: windows-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     env:
       CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
       CRAFT_FONTS_REQUIRED: "1"
@@ -54,6 +54,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'lightcraft-agent tests failed' }
           cargo test --locked -p lightcraft
           if ($LASTEXITCODE -ne 0) { throw 'lightcraft tests failed' }
+
+      # The tests of the clapp's changes inside the app's own crates, and that the development build compiles.
+      - name: Test the clapp's changes in the app
+        shell: bash
+        run: |
+          cargo test --locked -p lightcraft-ui-egui --lib -- quit_ launchers_request
+          cargo check --locked -p lightcraft --features standalone
 
       - name: Build and pack the .clapp
         id: pack
